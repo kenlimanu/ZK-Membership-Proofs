@@ -10,6 +10,7 @@
 (define-constant ERR-COMMITMENT-EXISTS (err u106))
 (define-constant ERR-INVALID-COMMITMENT (err u107))
 (define-constant ERR-PROOF-EXPIRED (err u108))
+(define-constant ERR-MEMBER-REVOKED (err u109))
 
 (define-data-var contract-owner principal tx-sender)
 
@@ -64,6 +65,18 @@
         group-id: uint,
         used-at: uint,
         proof-hash: (buff 20),
+    }
+)
+
+(define-map member-revocations
+    {
+        group-id: uint,
+        member-hash: (buff 20),
+    }
+    {
+        revoked-at: uint,
+        revoked-by: principal,
+        reason: (string-ascii 128),
     }
 )
 
@@ -214,14 +227,20 @@
         (challenge (buff 20))
         (response (buff 20))
         (merkle-path (list 10 (buff 20)))
+        (member-hash (buff 20))
     )
     (let (
             (group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND))
             (proof-hash (hash160 (concat nullifier (concat challenge response))))
             (commitment (hash160 (concat response challenge)))
             (root (get commitment-tree-root group-data))
+            (revocation-check (map-get? member-revocations {
+                group-id: group-id,
+                member-hash: member-hash,
+            }))
         )
         (asserts! (get is-active group-data) ERR-GROUP-NOT-FOUND)
+        (asserts! (is-none revocation-check) ERR-MEMBER-REVOKED)
         (asserts!
             (is-none (map-get? nullifier-registry { nullifier: nullifier }))
             ERR-INVALID-PROOF
@@ -279,6 +298,86 @@
     )
 )
 
+(define-public (revoke-member
+        (group-id uint)
+        (member-hash (buff 20))
+        (reason (string-ascii 128))
+    )
+    (let (
+            (group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND))
+            (member-data (unwrap! (map-get? group-members {
+                group-id: group-id,
+                member-hash: member-hash,
+            }) ERR-MEMBER-NOT-FOUND))
+        )
+        (asserts!
+            (or (is-eq tx-sender (get admin group-data)) (is-eq tx-sender (var-get contract-owner)))
+            ERR-NOT-AUTHORIZED
+        )
+        (asserts! (get is-active member-data) ERR-MEMBER-NOT-FOUND)
+
+        (map-set member-revocations {
+            group-id: group-id,
+            member-hash: member-hash,
+        } {
+            revoked-at: burn-block-height,
+            revoked-by: tx-sender,
+            reason: reason,
+        })
+
+        (map-set group-members {
+            group-id: group-id,
+            member-hash: member-hash,
+        }
+            (merge member-data { is-active: false })
+        )
+
+        (map-set groups { group-id: group-id }
+            (merge group-data { member-count: (- (get member-count group-data) u1) })
+        )
+
+        (ok true)
+    )
+)
+
+(define-public (leave-group
+        (group-id uint)
+        (member-secret (buff 32))
+    )
+    (let (
+            (group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND))
+            (member-hash (hash160 (concat (unwrap-panic (to-consensus-buff? tx-sender)) member-secret)))
+            (member-data (unwrap! (map-get? group-members {
+                group-id: group-id,
+                member-hash: member-hash,
+            }) ERR-MEMBER-NOT-FOUND))
+        )
+        (asserts! (get is-active member-data) ERR-MEMBER-NOT-FOUND)
+
+        (map-set member-revocations {
+            group-id: group-id,
+            member-hash: member-hash,
+        } {
+            revoked-at: burn-block-height,
+            revoked-by: tx-sender,
+            reason: "self-revocation",
+        })
+
+        (map-set group-members {
+            group-id: group-id,
+            member-hash: member-hash,
+        }
+            (merge member-data { is-active: false })
+        )
+
+        (map-set groups { group-id: group-id }
+            (merge group-data { member-count: (- (get member-count group-data) u1) })
+        )
+
+        (ok true)
+    )
+)
+
 (define-public (generate-challenge)
     (let ((random-seed (+ burn-block-height
             (mod (len (unwrap-panic (to-consensus-buff? tx-sender))) u999999)
@@ -322,4 +421,24 @@
         group-data (some (get commitment-tree-root group-data))
         none
     )
+)
+
+(define-read-only (is-member-revoked
+        (group-id uint)
+        (member-hash (buff 20))
+    )
+    (is-some (map-get? member-revocations {
+        group-id: group-id,
+        member-hash: member-hash,
+    }))
+)
+
+(define-read-only (get-revocation-info
+        (group-id uint)
+        (member-hash (buff 20))
+    )
+    (map-get? member-revocations {
+        group-id: group-id,
+        member-hash: member-hash,
+    })
 )
