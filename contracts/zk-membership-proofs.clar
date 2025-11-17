@@ -80,6 +80,17 @@
     }
 )
 
+(define-map group-moderators
+    {
+        group-id: uint,
+        moderator: principal,
+    }
+    {
+        added-at: uint,
+        is-active: bool,
+    }
+)
+
 (define-data-var next-group-id uint u1)
 (define-data-var total-groups uint u0)
 (define-data-var total-proofs uint u0)
@@ -336,6 +347,75 @@
             (merge group-data { member-count: (- (get member-count group-data) u1) })
         )
 
+        (ok true)
+    )
+)
+
+(define-public (set-moderator-status
+        (group-id uint)
+        (moderator principal)
+        (is-active bool)
+    )
+    (let (
+            (group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND))
+            (current (map-get? group-moderators { group-id: group-id, moderator: moderator }))
+        )
+        (asserts!
+            (or (is-eq tx-sender (get admin group-data)) (is-eq tx-sender (var-get contract-owner)))
+            ERR-NOT-AUTHORIZED
+        )
+        (map-set group-moderators { group-id: group-id, moderator: moderator }
+            (if (is-some current)
+                (merge (unwrap-panic current) { is-active: is-active, added-at: burn-block-height })
+                { added-at: burn-block-height, is-active: is-active }
+            )
+        )
+        (ok true)
+    )
+)
+
+(define-read-only (is-moderator
+        (group-id uint)
+        (wallet principal)
+    )
+    (match (map-get? group-moderators { group-id: group-id, moderator: wallet })
+        data (get is-active data)
+        false
+    )
+)
+
+(define-public (moderator-revoke-member
+        (group-id uint)
+        (member-hash (buff 20))
+        (reason (string-ascii 128))
+    )
+    (let (
+            (group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND))
+            (mod-data (unwrap! (map-get? group-moderators { group-id: group-id, moderator: tx-sender }) ERR-NOT-AUTHORIZED))
+            (member-data (unwrap! (map-get? group-members {
+                group-id: group-id,
+                member-hash: member-hash,
+            }) ERR-MEMBER-NOT-FOUND))
+        )
+        (asserts! (get is-active mod-data) ERR-NOT-AUTHORIZED)
+        (asserts! (get is-active member-data) ERR-MEMBER-NOT-FOUND)
+        (map-set member-revocations {
+            group-id: group-id,
+            member-hash: member-hash,
+        } {
+            revoked-at: burn-block-height,
+            revoked-by: tx-sender,
+            reason: reason,
+        })
+        (map-set group-members {
+            group-id: group-id,
+            member-hash: member-hash,
+        }
+            (merge member-data { is-active: false })
+        )
+        (map-set groups { group-id: group-id }
+            (merge group-data { member-count: (- (get member-count group-data) u1) })
+        )
         (ok true)
     )
 )
