@@ -11,6 +11,7 @@
 (define-constant ERR-INVALID-COMMITMENT (err u107))
 (define-constant ERR-PROOF-EXPIRED (err u108))
 (define-constant ERR-MEMBER-REVOKED (err u109))
+(define-constant ERR-SAME-OWNER (err u110))
 
 (define-data-var contract-owner principal tx-sender)
 
@@ -305,6 +306,21 @@
             (merge group-data { is-active: false })
         )
 
+        (ok true)
+    )
+)
+
+(define-public (transfer-group-ownership
+        (group-id uint)
+        (new-owner principal)
+    )
+    (let ((group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND)))
+        (asserts! (is-eq tx-sender (get admin group-data)) ERR-NOT-AUTHORIZED)
+        (asserts! (not (is-eq tx-sender new-owner)) ERR-SAME-OWNER)
+        
+        (map-set groups { group-id: group-id }
+            (merge group-data { admin: new-owner })
+        )
         (ok true)
     )
 )
