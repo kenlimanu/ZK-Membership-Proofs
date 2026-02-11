@@ -92,6 +92,11 @@
     }
 )
 
+(define-map group-join-fees
+    { group-id: uint }
+    { fee: uint }
+)
+
 (define-data-var next-group-id uint u1)
 (define-data-var total-groups uint u0)
 (define-data-var total-proofs uint u0)
@@ -193,6 +198,8 @@
             (commitment (hash-commitment member-secret group-id))
             (member-hash (hash160 (concat (unwrap-panic (to-consensus-buff? tx-sender)) member-secret)))
             (nullifier (generate-nullifier member-secret group-id u0))
+            (fee-info (map-get? group-join-fees { group-id: group-id }))
+            (fee (default-to u0 (get fee fee-info)))
         )
         (asserts! (get is-active group-data) ERR-GROUP-NOT-FOUND)
         (asserts!
@@ -205,6 +212,11 @@
         (asserts!
             (is-none (map-get? member-commitments { commitment: commitment }))
             ERR-COMMITMENT-EXISTS
+        )
+
+        (if (> fee u0)
+            (try! (stx-transfer? fee tx-sender (get admin group-data)))
+            true
         )
 
         (map-set group-members {
@@ -537,4 +549,16 @@
         group-id: group-id,
         member-hash: member-hash,
     })
+)
+
+(define-public (set-join-fee (group-id uint) (fee uint))
+    (let ((group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND)))
+        (asserts! (or (is-eq tx-sender (get admin group-data)) (is-eq tx-sender (var-get contract-owner))) ERR-NOT-AUTHORIZED)
+        (map-set group-join-fees { group-id: group-id } { fee: fee })
+        (ok true)
+    )
+)
+
+(define-read-only (get-join-fee (group-id uint))
+    (default-to u0 (get fee (map-get? group-join-fees { group-id: group-id })))
 )
