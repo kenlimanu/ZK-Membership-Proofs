@@ -13,6 +13,8 @@
 (define-constant ERR-MEMBER-REVOKED (err u109))
 (define-constant ERR-SAME-OWNER (err u110))
 
+(define-constant ZERO-ROOT 0x0000000000000000000000000000000000000000)
+
 (define-data-var contract-owner principal tx-sender)
 
 (define-map groups
@@ -24,6 +26,16 @@
         commitment-tree-root: (buff 20),
         created-at: uint,
         is-active: bool,
+    }
+)
+
+(define-map group-root-history
+    {
+        group-id: uint,
+        root: (buff 20),
+    }
+    {
+        set-at: uint,
     }
 )
 
@@ -141,6 +153,16 @@
     (unwrap-panic (to-consensus-buff? value))
 )
 
+(define-private (record-group-root
+        (group-id uint)
+        (root (buff 20))
+    )
+    (begin
+        (map-set group-root-history { group-id: group-id, root: root } { set-at: burn-block-height })
+        true
+    )
+)
+
 (define-private (update-merkle-root
         (group-id uint)
         (new-leaf (buff 20))
@@ -148,9 +170,7 @@
     (match (map-get? groups { group-id: group-id })
         group-data (let (
                 (current-root (get commitment-tree-root group-data))
-                (new-root (if (is-eq current-root
-                        0x0000000000000000000000000000000000000000
-                    )
+                (new-root (if (is-eq current-root ZERO-ROOT)
                     new-leaf
                     (hash160 (concat current-root new-leaf))
                 ))
@@ -159,6 +179,7 @@
                 (map-set groups { group-id: group-id }
                     (merge group-data { commitment-tree-root: new-root })
                 )
+                (record-group-root group-id new-root)
                 true
             )
         )
@@ -177,11 +198,12 @@
             name: name,
             admin: tx-sender,
             member-count: u0,
-            commitment-tree-root: 0x0000000000000000000000000000000000000000,
+            commitment-tree-root: ZERO-ROOT,
             created-at: burn-block-height,
             is-active: true,
         })
 
+        (record-group-root group-id ZERO-ROOT)
         (var-set next-group-id (+ group-id u1))
         (var-set total-groups (+ (var-get total-groups) u1))
 
@@ -531,6 +553,20 @@
     )
 )
 
+(define-read-only (get-group-root-set-at
+        (group-id uint)
+        (root (buff 20))
+    )
+    (map-get? group-root-history { group-id: group-id, root: root })
+)
+
+(define-read-only (is-group-root-known
+        (group-id uint)
+        (root (buff 20))
+    )
+    (is-some (map-get? group-root-history { group-id: group-id, root: root }))
+)
+
 (define-read-only (is-member-revoked
         (group-id uint)
         (member-hash (buff 20))
@@ -555,6 +591,23 @@
     (let ((group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND)))
         (asserts! (or (is-eq tx-sender (get admin group-data)) (is-eq tx-sender (var-get contract-owner))) ERR-NOT-AUTHORIZED)
         (map-set group-join-fees { group-id: group-id } { fee: fee })
+        (ok true)
+    )
+)
+
+(define-public (set-group-commitment-root
+        (group-id uint)
+        (new-root (buff 20))
+    )
+    (let ((group-data (unwrap! (map-get? groups { group-id: group-id }) ERR-GROUP-NOT-FOUND)))
+        (asserts! (get is-active group-data) ERR-GROUP-NOT-FOUND)
+        (asserts!
+            (or (is-eq tx-sender (get admin group-data)) (is-eq tx-sender (var-get contract-owner)))
+            ERR-NOT-AUTHORIZED
+        )
+        (asserts! (not (is-eq new-root ZERO-ROOT)) ERR-INVALID-COMMITMENT)
+        (map-set groups { group-id: group-id } (merge group-data { commitment-tree-root: new-root }))
+        (record-group-root group-id new-root)
         (ok true)
     )
 )
